@@ -47,6 +47,7 @@ typedef enum {
 /* Clean control interface: driven by AI today, ready for USB-C/GPIO input later */
 typedef struct {
     float   turn;        /* -1..+1 rad/s scale */
+    float   pitch;       /* -1..+1 nose pitch (neg = dive / horizon up, pos = pull up) */
     float   climb;       /* -1..+1 alt target bias */
     float   throttle;    /* 0..1 forward speed fraction */
     uint8_t fire_gun;
@@ -118,6 +119,7 @@ typedef struct {
     int16_t lock_sx, lock_sy;
     uint16_t lock_dist;
     uint8_t lock_valid;
+    uint8_t on_target;
     float   gun_cd;
     float   rocket_cd;
     uint8_t gun_muzzle_frames;

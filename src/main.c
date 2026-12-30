@@ -225,13 +225,17 @@ static void show_sector_banner(const char *sector_name, uint32_t seed) {
 static void build_hud(const GameState *gs) {
     hud_clear();
 
-    /* Minimal center crosshair at (160, 98) */
-    const int rcy = 98;
+    /* Minimal center crosshair at (160, 96) — true boresight */
+    const int rcy = 96;
     hud_hline(148, 154, rcy);
     hud_hline(166, 172, rcy);
     hud_vline(160, rcy - 10, rcy - 4);
     hud_vline(160, rcy + 4, rcy + 10);
     hud_px(160, rcy);
+    if (gs->on_target) {
+        hud_px(159, rcy - 1); hud_px(161, rcy - 1);
+        hud_px(159, rcy + 1); hud_px(161, rcy + 1);
+    }
 
     /* Minimal target-lock L-corner brackets */
     if (gs->lock_valid) {

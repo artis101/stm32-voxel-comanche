@@ -266,7 +266,9 @@ static void build_attitude_mfd(const GameState *gs) {
 
     int cx = w / 2;
     int cy = h / 2;
-    int pitch_off = (int)((gs->base_horizon - 94.0f) * 0.55f);
+    int pitch_off = (int)((gs->base_horizon - 94.0f) * 0.30f);
+    if (pitch_off < -12) pitch_off = -12;
+    if (pitch_off >  12) pitch_off =  12;
     for (int x = 3; x < w - 3; x++) {
         int hor_y = cy + pitch_off + (((x - cx) * gs->roll_px) >> 6);
         for (int y = 3; y < h - 3; y++) {

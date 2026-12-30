@@ -5,6 +5,7 @@
 
 #define FOV_SCALE   0.72f
 #define PROJ_SCALE  58.0f
+#define CROSSHAIR_Y 96
 
 static inline uint32_t rng_next(GameState *gs) {
     uint32_t x = gs->rng_state;
@@ -153,7 +154,7 @@ void game_init_sector(GameState *gs, const uint8_t *hmap, uint32_t seed) {
 
     gs->cam_x = 128.0f;
     gs->cam_y = 64.0f;
-    gs->cam_h = 148.0f;
+    gs->cam_h = 128.0f;
     gs->yaw = 0.8f;
     gs->speed = 24.0f;
     gs->base_horizon = 94.0f;
@@ -165,6 +166,7 @@ void game_init_sector(GameState *gs, const uint8_t *hmap, uint32_t seed) {
     gs->gun_ammo = 999;
     gs->locked_idx = -1;
     gs->lock_valid = 0;
+    gs->on_target = 0;
     gs->gun_cd = 0.0f;
     gs->rocket_cd = 0.8f;
     gs->gun_muzzle_frames = 0;
@@ -213,8 +215,8 @@ void game_init_sector(GameState *gs, const uint8_t *hmap, uint32_t seed) {
      * so action kicks in immediately after sector load! */
     float fx = f_cos(gs->yaw), fy = f_sin(gs->yaw);
     float rx = -fy, ry = fx;
-    float ax = torus_wrap(gs->cam_x + fx * 62.0f + rx * 6.0f);
-    float ay = torus_wrap(gs->cam_y + fy * 62.0f + ry * 6.0f);
+    float ax = torus_wrap(gs->cam_x + fx * 68.0f + rx * 6.0f);
+    float ay = torus_wrap(gs->cam_y + fy * 68.0f + ry * 6.0f);
     uint8_t ah = sample_h(hmap, ax, ay);
     if (ah > TERRAIN_WATER_LEVEL + 4) {
         gs->enemies[0].x = ax;
@@ -223,12 +225,12 @@ void game_init_sector(GameState *gs, const uint8_t *hmap, uint32_t seed) {
         gs->enemies[0].fire_cd = 0.8f;
     }
     /* And place one patrol chopper clearly ahead & slightly left */
-    float cx = torus_wrap(gs->cam_x + fx * 78.0f - rx * 14.0f);
-    float cy = torus_wrap(gs->cam_y + fy * 78.0f - ry * 14.0f);
+    float cx = torus_wrap(gs->cam_x + fx * 82.0f - rx * 14.0f);
+    float cy = torus_wrap(gs->cam_y + fy * 82.0f - ry * 14.0f);
     uint8_t ch = sample_h(hmap, cx, cy);
     gs->enemies[9].x = cx;
     gs->enemies[9].y = cy;
-    gs->enemies[9].z = (float)ch + 40.0f;
+    gs->enemies[9].z = (float)ch + 36.0f;
     gs->enemies[9].fire_cd = 1.1f;
 
     gs->enemies_alive = MAX_ENEMIES;
@@ -238,6 +240,7 @@ void game_compute_ai_input(const GameState *gs, ControlInput *out, float dt, uin
     (void)dt;
     float t = (float)frame * 0.03f;
     out->turn = 0.35f * f_sin(t * 0.4f);
+    out->pitch = 0.0f;
     out->climb = 0.0f;
     out->throttle = 0.82f;
     out->fire_gun = 0;
@@ -266,23 +269,35 @@ void game_compute_ai_input(const GameState *gs, ControlInput *out, float dt, uin
 
     if (best < 0) return;
 
-    /* Breakaway turn when very close so we swoop past instead of hovering */
-    if (best_dist < 24.0f) {
+    const Enemy *tgt = &gs->enemies[best];
+    float tgt_z = tgt->z + 4.0f;
+
+    /* Breakaway turn BEFORE target drops beneath the bottom cockpit bezel */
+    if (best_dist < 36.0f) {
         out->turn = (best_ang >= 0.0f) ? -0.95f : 0.95f;
+        out->pitch = 0.25f;
         out->throttle = 1.0f;
-    } else {
-        /* Slight sinusoidal weave to look agile and dodge flak */
-        float weave = 0.14f * f_sin(t * 1.15f);
-        out->turn = f_clamp(best_ang * 1.85f + weave, -1.0f, 1.0f);
-        if (best_dist > 90.0f) out->throttle = 1.0f;
-        else if (best_dist < 45.0f) out->throttle = 0.68f;
+        return;
     }
 
-    /* Fire when target is inside forward weapon cone */
-    if (f_abs(best_ang) < 0.30f && best_dist < 138.0f) {
+    /* Actively steer BOTH yaw and nose pitch to place the crosshair on target */
+    float weave = 0.14f * f_sin(t * 1.15f);
+    out->turn = f_clamp(best_ang * 2.2f + weave * 0.5f, -1.0f, 1.0f);
+    float desired_hor = (float)CROSSHAIR_Y - (gs->cam_h - tgt_z) * (PROJ_SCALE / best_dist);
+    out->pitch = f_clamp((desired_hor - 94.0f) / 54.0f, -1.0f, 1.0f);
+    if (best_dist > 90.0f) out->throttle = 1.0f;
+    else if (best_dist < 52.0f) out->throttle = 0.65f;
+
+    /* Only fire when the center crosshair is physically lined up on the target! */
+    float ang_err = f_abs(best_ang);
+    float cur_sy = gs->base_horizon + (gs->cam_h - tgt_z) * (PROJ_SCALE / best_dist);
+    float y_err = f_abs(cur_sy - (float)CROSSHAIR_Y);
+
+    if (ang_err < 0.14f && y_err < 16.0f && best_dist >= 32.0f && best_dist < 135.0f) {
         out->fire_gun = 1;
     }
-    if (f_abs(best_ang) < 0.24f && best_dist > 28.0f && best_dist < 135.0f) {
+    if (ang_err < 0.18f && cur_sy >= 28.0f && cur_sy <= 156.0f &&
+        best_dist >= 42.0f && best_dist < 135.0f) {
         out->fire_rocket = 1;
     }
 }
@@ -350,14 +365,15 @@ void game_update(GameState *gs, const uint8_t *hmap, const ControlInput *in, flo
             if (h > ahead_max) ahead_max = h;
         }
     }
-    float target_h = (float)ahead_max + 40.0f + in->climb * 18.0f;
-    target_h = f_clamp(target_h, 88.0f, 218.0f);
+    float target_h = (float)ahead_max + 28.0f + in->climb * 18.0f;
+    target_h = f_clamp(target_h, 74.0f, 198.0f);
     float prev_h = gs->cam_h;
     gs->cam_h += (target_h - gs->cam_h) * f_clamp(dt * 2.4f, 0.0f, 1.0f);
 
     float climb = (gs->cam_h - prev_h) / dt;
-    float target_hor = f_clamp(94.0f - climb * 0.35f, 76.0f, 112.0f);
-    gs->base_horizon += (target_hor - gs->base_horizon) * f_clamp(dt * 4.5f, 0.0f, 1.0f);
+    /* Nose pitch directly moves horizon (in->pitch < 0 dives nose down -> ground rises to center!) */
+    float target_hor = f_clamp(94.0f + in->pitch * 54.0f - climb * 0.25f, 38.0f, 134.0f);
+    gs->base_horizon += (target_hor - gs->base_horizon) * f_clamp(dt * 5.0f, 0.0f, 1.0f);
 
     gs->roll_px = (int)(gs->turn_rate * 20.0f);
     if (gs->roll_px > 20)  gs->roll_px = 20;
@@ -380,7 +396,10 @@ void game_update(GameState *gs, const uint8_t *hmap, const ControlInput *in, flo
     }
     gs->locked_idx = (int8_t)lock_idx;
 
-    /* Fire 20mm Gatling Gun */
+    /* Physical crosshair ray slope: exact 3D direction through (160, CROSSHAIR_Y) */
+    float aim_slope = (gs->base_horizon - (float)CROSSHAIR_Y) / PROJ_SCALE;
+
+    /* Fire 20mm Gatling Gun — 100% boresighted to center crosshair (NO aimbot!) */
     if (in->fire_gun && gs->gun_cd <= 0.0f) {
         gs->gun_cd = 0.095f;
         gs->gun_muzzle_frames = 3;
@@ -388,31 +407,27 @@ void game_update(GameState *gs, const uint8_t *hmap, const ControlInput *in, flo
         if (gs->gun_ammo > 0) gs->gun_ammo--;
         else gs->gun_ammo = 999;
 
-        float side = gs->gun_side ? 1.8f : -1.8f;
+        float side = gs->gun_side ? 1.6f : -1.6f;
         float sx = gs->cam_x + fwd_x * 4.0f + right_x * side;
         float sy = gs->cam_y + fwd_y * 4.0f + right_y * side;
-        float sz = gs->cam_h - 4.5f;
+        float sz = gs->cam_h - 3.0f;
 
-        float vx = fwd_x * 115.0f;
-        float vy = fwd_y * 115.0f;
-        float vz = -10.0f;
-        if (lock_idx >= 0) {
-            const Enemy *t = &gs->enemies[lock_idx];
-            float dx = torus_delta(t->x, sx);
-            float dy = torus_delta(t->y, sy);
-            float dz = (t->z + 3.0f) - sz;
-            float d = f_sqrt(dx * dx + dy * dy + dz * dz);
-            if (d > 1.0f) {
-                float inv = 122.0f / d;
-                vx = dx * inv + (rng_f(gs) - 0.5f) * 3.5f;
-                vy = dy * inv + (rng_f(gs) - 0.5f) * 3.5f;
-                vz = dz * inv + (rng_f(gs) - 0.5f) * 2.5f;
-            }
-        }
-        spawn_proj(gs, sx, sy, sz, vx, vy, vz, 1.35f, PROJ_GATLING, (int8_t)lock_idx);
+        /* Converge left/right chin barrels onto the crosshair ray 65 units ahead */
+        float tx = gs->cam_x + fwd_x * 65.0f;
+        float ty = gs->cam_y + fwd_y * 65.0f;
+        float tz = gs->cam_h + aim_slope * 65.0f;
+        float dx = tx - sx;
+        float dy = ty - sy;
+        float dz = tz - sz;
+        float d = f_sqrt(dx * dx + dy * dy + dz * dz);
+        float inv = (d > 1.0f) ? (126.0f / d) : 126.0f;
+        float vx = dx * inv + (rng_f(gs) - 0.5f) * 2.2f;
+        float vy = dy * inv + (rng_f(gs) - 0.5f) * 2.2f;
+        float vz = dz * inv + (rng_f(gs) - 0.5f) * 2.2f;
+        spawn_proj(gs, sx, sy, sz, vx, vy, vz, 1.35f, PROJ_GATLING, -1);
     }
 
-    /* Fire Hydra Homing Rockets */
+    /* Fire Hydra Homing Rockets — launch along nose/crosshair before homing */
     if (in->fire_rocket && gs->rocket_cd <= 0.0f && lock_idx >= 0) {
         gs->rocket_cd = 1.65f;
         gs->rocket_side ^= 1U;
@@ -422,9 +437,11 @@ void game_update(GameState *gs, const uint8_t *hmap, const ControlInput *in, flo
         float side = gs->rocket_side ? 3.2f : -3.2f;
         float sx = gs->cam_x + fwd_x * 3.5f + right_x * side;
         float sy = gs->cam_y + fwd_y * 3.5f + right_y * side;
-        float sz = gs->cam_h - 5.2f;
+        float sz = gs->cam_h - 4.0f;
+        float rl = f_sqrt(1.0f + aim_slope * aim_slope);
+        float rsp = 68.0f / rl;
         spawn_proj(gs, sx, sy, sz,
-                   fwd_x * 68.0f, fwd_y * 68.0f, -2.5f,
+                   fwd_x * rsp, fwd_y * rsp, aim_slope * rsp,
                    3.2f, PROJ_ROCKET, (int8_t)lock_idx);
         spawn_particle(gs, sx, sy, sz, 1.5f, 8, 2, PART_SMOKE);
     }
@@ -684,6 +701,7 @@ void game_prepare_render(GameState *gs,
                          uint32_t frame) {
     gs->num_draw_spr = 0;
     gs->lock_valid = 0;
+    gs->on_target = 0;
 
     /* 1. Enemies */
     for (int i = 0; i < MAX_ENEMIES; i++) {
@@ -705,11 +723,16 @@ void game_prepare_render(GameState *gs,
         add_projected(gs, e->x, e->y, cz, hw, hh, kind, anim, flags,
                       fwd_x, fwd_y, right_x, right_y, roll_fp,
                       is_lock ? &lx : 0, is_lock ? &ly : 0, is_lock ? &ld : 0);
-        if (is_lock && ld > 0) {
+        if (is_lock && ld > 0 &&
+            lx >= 16 && lx < LCD_W - 16 &&
+            ly >= 16 && ly <= VIEW_H - 18) {
             gs->lock_sx = (int16_t)lx;
             gs->lock_sy = (int16_t)ly;
             gs->lock_dist = ld;
             gs->lock_valid = 1;
+            if (f_abs((float)(lx - 160)) < 16.0f && f_abs((float)(ly - CROSSHAIR_Y)) < 16.0f) {
+                gs->on_target = 1;
+            }
         }
     }
 

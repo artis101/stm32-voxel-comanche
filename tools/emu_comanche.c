@@ -237,12 +237,16 @@ static void hud_apply_col(uint16_t x, uint16_t *buf) {
 
 static void build_hud(const GameState *gs) {
     hud_clear();
-    const int rcy = 98;
+    const int rcy = 96;
     hud_hline(148, 154, rcy);
     hud_hline(166, 172, rcy);
     hud_vline(160, rcy - 10, rcy - 4);
     hud_vline(160, rcy + 4, rcy + 10);
     hud_px(160, rcy);
+    if (gs->on_target) {
+        hud_px(159, rcy - 1); hud_px(161, rcy - 1);
+        hud_px(159, rcy + 1); hud_px(161, rcy + 1);
+    }
     if (gs->lock_valid) {
         int lx = gs->lock_sx, ly = gs->lock_sy, r = 9;
         hud_hline(lx - r, lx - r + 3, ly - r); hud_vline(lx - r, ly - r, ly - r + 3);
