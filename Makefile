@@ -11,7 +11,7 @@ ASRCS   := src/voxel_asm.S
 OBJS    := $(patsubst src/%.c,$(BUILD)/%.o,$(CSRCS)) $(patsubst src/%.S,$(BUILD)/%.o,$(ASRCS))
 
 CFLAGS  := -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard \
-           -ffreestanding -O2 -ffunction-sections -fdata-sections \
+           -ffreestanding -Os -ffunction-sections -fdata-sections \
            -Wall -Wextra -Werror -std=gnu11
 
 ASFLAGS := -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard
@@ -38,6 +38,7 @@ $(TARGET).elf: $(OBJS) stm32f411ce.ld
 
 $(TARGET).bin: $(TARGET).elf
 	$(OBJCOPY) -O binary $< $@
+	@SZ=$$(wc -c < $@); if [ "$$SZ" -gt 32768 ]; then echo "ERROR: $@ is $$SZ bytes (> 32768, Sector 0+1 limit!)"; exit 1; fi; echo "ROM check OK: $$SZ / 32768 bytes"
 
 flash: $(TARGET).bin
 	dfu-util -a 0 -s 0x08000000:leave -D $<
