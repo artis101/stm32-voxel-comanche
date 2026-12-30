@@ -26,6 +26,27 @@ static inline uint8_t sample_h(const uint8_t *hmap, float x, float y) {
     return hmap[(iy << 8) | ix];
 }
 
+/* 3D terrain line-of-sight raymarch: returns 1 only if straight ray clears terrain */
+static int has_los(const uint8_t *hmap,
+                   float x0, float y0, float z0,
+                   float x1, float y1, float z1) {
+    float dx = torus_delta(x1, x0);
+    float dy = torus_delta(y1, y0);
+    float dz = z1 - z0;
+    float dist = f_sqrt(dx * dx + dy * dy);
+    if (dist < 3.0f) return 1;
+    int n = (int)(dist * 0.45f);
+    if (n < 2)  n = 2;
+    if (n > 56) n = 56;
+    float inv_n = 1.0f / (float)n;
+    for (int s = 1; s < n; s++) {
+        float frac = (float)s * inv_n;
+        uint8_t h = sample_h(hmap, x0 + dx * frac, y0 + dy * frac);
+        if (z0 + dz * frac < (float)h + 1.8f) return 0;
+    }
+    return 1;
+}
+
 static void spawn_particle(GameState *gs, float x, float y, float z,
                            float vz, uint8_t max_age, uint8_t size, uint8_t kind) {
     int slot = -1;
@@ -236,7 +257,7 @@ void game_init_sector(GameState *gs, const uint8_t *hmap, uint32_t seed) {
     gs->enemies_alive = MAX_ENEMIES;
 }
 
-void game_compute_ai_input(const GameState *gs, ControlInput *out, float dt, uint32_t frame) {
+void game_compute_ai_input(const GameState *gs, const uint8_t *hmap, ControlInput *out, float dt, uint32_t frame) {
     (void)dt;
     float t = (float)frame * 0.03f;
     out->turn = 0.35f * f_sin(t * 0.4f);
@@ -246,11 +267,12 @@ void game_compute_ai_input(const GameState *gs, ControlInput *out, float dt, uin
     out->fire_gun = 0;
     out->fire_rocket = 0;
 
-    /* Find best alive target (closest, biased slightly toward forward arc) */
+    /* Find best alive target — strongly prefer enemies with direct line of sight! */
     int best = -1;
     float best_score = 1e9f;
     float best_ang = 0.0f;
     float best_dist = 999.0f;
+    int best_los = 0;
     for (int i = 0; i < MAX_ENEMIES; i++) {
         const Enemy *e = &gs->enemies[i];
         if (!e->alive) continue;
@@ -258,12 +280,14 @@ void game_compute_ai_input(const GameState *gs, ControlInput *out, float dt, uin
         float dy = torus_delta(e->y, gs->cam_y);
         float d = f_sqrt(dx * dx + dy * dy);
         float ang = wrap_pi(f_atan2(dy, dx) - gs->yaw);
-        float s = d + f_abs(ang) * 28.0f;
+        int los = has_los(hmap, gs->cam_x, gs->cam_y, gs->cam_h, e->x, e->y, e->z + 5.0f);
+        float s = d + f_abs(ang) * 28.0f - (los ? 140.0f : 0.0f);
         if (s < best_score) {
             best_score = s;
             best = i;
             best_ang = ang;
             best_dist = d;
+            best_los = los;
         }
     }
 
@@ -280,15 +304,22 @@ void game_compute_ai_input(const GameState *gs, ControlInput *out, float dt, uin
         return;
     }
 
-    /* Actively steer BOTH yaw and nose pitch to place the crosshair on target */
+    /* Turn toward target; if blocked by a mountain, climb over it instead of diving into rock */
     float weave = 0.14f * f_sin(t * 1.15f);
     out->turn = f_clamp(best_ang * 2.2f + weave * 0.5f, -1.0f, 1.0f);
+    if (!best_los) {
+        out->climb = 0.7f;
+        out->pitch = 0.15f;
+        out->throttle = 0.95f;
+        return;
+    }
+
     float desired_hor = (float)CROSSHAIR_Y - (gs->cam_h - tgt_z) * (PROJ_SCALE / best_dist);
     out->pitch = f_clamp((desired_hor - 94.0f) / 54.0f, -1.0f, 1.0f);
     if (best_dist > 90.0f) out->throttle = 1.0f;
     else if (best_dist < 52.0f) out->throttle = 0.65f;
 
-    /* Only fire when the center crosshair is physically lined up on the target! */
+    /* Only fire when LOS is clear AND the center crosshair is lined up on the target! */
     float ang_err = f_abs(best_ang);
     float cur_sy = gs->base_horizon + (gs->cam_h - tgt_z) * (PROJ_SCALE / best_dist);
     float y_err = f_abs(cur_sy - (float)CROSSHAIR_Y);
@@ -309,6 +340,7 @@ static void damage_enemy(GameState *gs, int idx, int dmg, float hx, float hy, fl
     e->hit_flash = 5;
     if (e->hp <= 0) {
         e->alive = 0;
+        if (gs->locked_idx == idx) { gs->locked_idx = -1; gs->lock_valid = 0; }
         if (gs->enemies_alive > 0) gs->enemies_alive--;
         gs->kills++;
         gs->score += (e->type == ENEMY_CHOPPER) ? 500U :
@@ -354,21 +386,39 @@ void game_update(GameState *gs, const uint8_t *hmap, const ControlInput *in, flo
     gs->cam_x = torus_wrap(gs->cam_x + fwd_x * gs->speed * dt);
     gs->cam_y = torus_wrap(gs->cam_y + fwd_y * gs->speed * dt);
 
-    /* Forward terrain clearance fan */
+    /* Forward terrain clearance fan (finer steps catch sharp ridges early) */
     uint8_t ahead_max = 0;
-    for (int s = 0; s <= 56; s += 8) {
+    for (int s = 0; s <= 64; s += 4) {
         float d = (float)s;
         for (int lane = -1; lane <= 1; lane++) {
-            float lat = (float)lane * d * 0.34f;
+            float lat = (float)lane * d * 0.36f;
             uint8_t h = sample_h(hmap, gs->cam_x + fwd_x * d + right_x * lat,
                                        gs->cam_y + fwd_y * d + right_y * lat);
             if (h > ahead_max) ahead_max = h;
         }
     }
     float target_h = (float)ahead_max + 28.0f + in->climb * 18.0f;
-    target_h = f_clamp(target_h, 74.0f, 198.0f);
+    target_h = f_clamp(target_h, 74.0f, 272.0f);
     float prev_h = gs->cam_h;
-    gs->cam_h += (target_h - gs->cam_h) * f_clamp(dt * 2.4f, 0.0f, 1.0f);
+    float alt_rate = (target_h > gs->cam_h) ? 4.5f : 2.0f;
+    gs->cam_h += (target_h - gs->cam_h) * f_clamp(dt * alt_rate, 0.0f, 1.0f);
+
+    /* Hard local collision floor: NEVER fly through mountains! */
+    uint8_t local_max = sample_h(hmap, gs->cam_x, gs->cam_y);
+    const float probes[6][2] = {
+        {  3.0f,  0.0f }, { -3.0f,  0.0f },
+        {  0.0f,  3.0f }, {  0.0f, -3.0f },
+        {  6.0f,  0.0f }, { 11.0f,  0.0f }
+    };
+    for (int k = 0; k < 6; k++) {
+        uint8_t h = sample_h(hmap,
+                             gs->cam_x + fwd_x * probes[k][0] + right_x * probes[k][1],
+                             gs->cam_y + fwd_y * probes[k][0] + right_y * probes[k][1]);
+        if (h > local_max) local_max = h;
+    }
+    float min_safe_h = (float)local_max + 18.0f;
+    if (gs->cam_h < min_safe_h) gs->cam_h = min_safe_h;
+    if (gs->cam_h > 278.0f)     gs->cam_h = 278.0f;
 
     float climb = (gs->cam_h - prev_h) / dt;
     /* Nose pitch directly moves horizon (in->pitch < 0 dives nose down -> ground rises to center!) */
@@ -379,7 +429,7 @@ void game_update(GameState *gs, const uint8_t *hmap, const ControlInput *in, flo
     if (gs->roll_px > 20)  gs->roll_px = 20;
     if (gs->roll_px < -20) gs->roll_px = -20;
 
-    /* Select target lock (closest alive enemy within forward FOV) */
+    /* Select target lock (closest alive enemy within forward FOV AND direct LOS) */
     int lock_idx = -1;
     float lock_score = 1e9f;
     for (int i = 0; i < MAX_ENEMIES; i++) {
@@ -391,6 +441,7 @@ void game_update(GameState *gs, const uint8_t *hmap, const ControlInput *in, flo
         if (d > 155.0f || d < 8.0f) continue;
         float ang = f_abs(wrap_pi(f_atan2(dy, dx) - gs->yaw));
         if (ang > 0.52f) continue;
+        if (!has_los(hmap, gs->cam_x, gs->cam_y, gs->cam_h, e->x, e->y, e->z + 5.0f)) continue;
         float s = d + ang * 40.0f;
         if (s < lock_score) { lock_score = s; lock_idx = i; }
     }
@@ -472,8 +523,10 @@ void game_update(GameState *gs, const uint8_t *hmap, const ControlInput *in, flo
             float gh = (float)sample_h(hmap, e->x, e->y);
             float tgt_z = gh + 38.0f + 8.0f * f_sin((float)frame * 0.04f + (float)i);
             e->z += (tgt_z - e->z) * f_clamp(dt * 2.0f, 0.0f, 1.0f);
+            if (e->z < gh + 20.0f) e->z = gh + 20.0f;
 
-            if (e->fire_cd <= 0.0f && dist < 120.0f && dist > 14.0f) {
+            if (e->fire_cd <= 0.0f && dist < 120.0f && dist > 14.0f &&
+                has_los(hmap, e->x, e->y, e->z + 2.0f, gs->cam_x, gs->cam_y, gs->cam_h)) {
                 e->fire_cd = 1.6f + rng_f(gs) * 1.1f;
                 e->muzzle_flash = 4;
                 float dz = gs->cam_h - e->z;
@@ -488,7 +541,8 @@ void game_update(GameState *gs, const uint8_t *hmap, const ControlInput *in, flo
                 }
             }
         } else if (e->type == ENEMY_AA_GUN) {
-            if (e->fire_cd <= 0.0f && dist < 138.0f && dist > 12.0f) {
+            if (e->fire_cd <= 0.0f && dist < 138.0f && dist > 12.0f &&
+                has_los(hmap, e->x, e->y, e->z + 6.0f, gs->cam_x, gs->cam_y, gs->cam_h)) {
                 e->fire_cd = 1.5f + rng_f(gs) * 1.3f;
                 e->muzzle_flash = 6;
                 /* Lead-compensated AA flak burst into player flight path */

@@ -318,7 +318,7 @@ int main(void) {
         if (dt < 0.015f) dt = 0.033f;
 
         ControlInput input;
-        game_compute_ai_input(&g_game, &input, dt, frame);
+        game_compute_ai_input(&g_game, g_heightmap, &input, dt, frame);
         game_update(&g_game, g_heightmap, &input, dt, frame);
 
         float fwd_x = f_cos(g_game.yaw);

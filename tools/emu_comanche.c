@@ -359,7 +359,7 @@ static void sim_biome(uint32_t biome_id, uint32_t seed, uint32_t pick_frame, con
     game_init_sector(&g_game, g_heightmap, seed);
     for (uint32_t f = 0; f <= pick_frame + 120; f++) {
         ControlInput in;
-        game_compute_ai_input(&g_game, &in, 0.033f, f);
+        game_compute_ai_input(&g_game, g_heightmap, &in, 0.033f, f);
         game_update(&g_game, g_heightmap, &in, 0.033f, f);
         if (f >= pick_frame) {
             int n_proj = 0, n_part = 0;

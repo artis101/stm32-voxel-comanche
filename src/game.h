@@ -157,7 +157,7 @@ static inline float torus_wrap(float v) {
 
 void game_init_boot(GameState *gs, uint32_t seed);
 void game_init_sector(GameState *gs, const uint8_t *hmap, uint32_t seed);
-void game_compute_ai_input(const GameState *gs, ControlInput *out, float dt, uint32_t frame);
+void game_compute_ai_input(const GameState *gs, const uint8_t *hmap, ControlInput *out, float dt, uint32_t frame);
 void game_update(GameState *gs, const uint8_t *hmap, const ControlInput *in, float dt, uint32_t frame);
 void game_prepare_render(GameState *gs,
                          float fwd_x, float fwd_y,
