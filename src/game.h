@@ -120,6 +120,11 @@ typedef struct {
     uint16_t lock_dist;
     uint8_t lock_valid;
     uint8_t on_target;
+    uint8_t hit_marker_frames;
+    uint8_t hit_kill;
+    int8_t  ai_target_idx;
+    float   ai_break_timer;
+    float   ai_break_dir;
     float   gun_cd;
     float   rocket_cd;
     uint8_t gun_muzzle_frames;
@@ -157,7 +162,7 @@ static inline float torus_wrap(float v) {
 
 void game_init_boot(GameState *gs, uint32_t seed);
 void game_init_sector(GameState *gs, const uint8_t *hmap, uint32_t seed);
-void game_compute_ai_input(const GameState *gs, const uint8_t *hmap, ControlInput *out, float dt, uint32_t frame);
+void game_compute_ai_input(GameState *gs, const uint8_t *hmap, ControlInput *out, float dt, uint32_t frame);
 void game_update(GameState *gs, const uint8_t *hmap, const ControlInput *in, float dt, uint32_t frame);
 void game_prepare_render(GameState *gs,
                          float fwd_x, float fwd_y,

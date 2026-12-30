@@ -188,6 +188,11 @@ void game_init_sector(GameState *gs, const uint8_t *hmap, uint32_t seed) {
     gs->locked_idx = -1;
     gs->lock_valid = 0;
     gs->on_target = 0;
+    gs->hit_marker_frames = 0;
+    gs->hit_kill = 0;
+    gs->ai_target_idx = -1;
+    gs->ai_break_timer = 0.0f;
+    gs->ai_break_dir = 0.75f;
     gs->gun_cd = 0.0f;
     gs->rocket_cd = 0.8f;
     gs->gun_muzzle_frames = 0;
@@ -257,17 +262,25 @@ void game_init_sector(GameState *gs, const uint8_t *hmap, uint32_t seed) {
     gs->enemies_alive = MAX_ENEMIES;
 }
 
-void game_compute_ai_input(const GameState *gs, const uint8_t *hmap, ControlInput *out, float dt, uint32_t frame) {
-    (void)dt;
+void game_compute_ai_input(GameState *gs, const uint8_t *hmap, ControlInput *out, float dt, uint32_t frame) {
     float t = (float)frame * 0.03f;
-    out->turn = 0.35f * f_sin(t * 0.4f);
+    out->turn = 0.28f * f_sin(t * 0.32f);
     out->pitch = 0.0f;
-    out->climb = 0.0f;
+    out->climb = 0.65f * f_sin(t * 0.35f);
     out->throttle = 0.82f;
     out->fire_gun = 0;
     out->fire_rocket = 0;
 
-    /* Find best alive target — strongly prefer enemies with direct line of sight! */
+    if (gs->ai_break_timer > 0.0f) {
+        gs->ai_break_timer -= dt;
+        out->turn = gs->ai_break_dir;
+        out->pitch = 0.18f;
+        out->climb = 0.45f;
+        out->throttle = 0.95f;
+        return;
+    }
+
+    /* Sticky target selection with hysteresis so AI never snaps right-then-left */
     int best = -1;
     float best_score = 1e9f;
     float best_ang = 0.0f;
@@ -281,7 +294,7 @@ void game_compute_ai_input(const GameState *gs, const uint8_t *hmap, ControlInpu
         float d = f_sqrt(dx * dx + dy * dy);
         float ang = wrap_pi(f_atan2(dy, dx) - gs->yaw);
         int los = has_los(hmap, gs->cam_x, gs->cam_y, gs->cam_h, e->x, e->y, e->z + 5.0f);
-        float s = d + f_abs(ang) * 28.0f - (los ? 140.0f : 0.0f);
+        float s = d + f_abs(ang) * 28.0f - (los ? 120.0f : 0.0f) - (i == (int)gs->ai_target_idx ? 55.0f : 0.0f);
         if (s < best_score) {
             best_score = s;
             best = i;
@@ -290,28 +303,38 @@ void game_compute_ai_input(const GameState *gs, const uint8_t *hmap, ControlInpu
             best_los = los;
         }
     }
+    gs->ai_target_idx = (int8_t)best;
 
     if (best < 0) return;
 
     const Enemy *tgt = &gs->enemies[best];
     float tgt_z = tgt->z + 4.0f;
 
-    /* Breakaway turn BEFORE target drops beneath the bottom cockpit bezel */
+    /* Latch a smooth banked climb-out breakaway BEFORE target drops behind cockpit */
     if (best_dist < 36.0f) {
-        out->turn = (best_ang >= 0.0f) ? -0.95f : 0.95f;
-        out->pitch = 0.25f;
-        out->throttle = 1.0f;
+        gs->ai_break_timer = 1.35f;
+        gs->ai_break_dir = (best_ang >= 0.0f) ? -0.75f : 0.75f;
+        out->turn = gs->ai_break_dir;
+        out->pitch = 0.18f;
+        out->climb = 0.45f;
+        out->throttle = 0.95f;
         return;
     }
 
-    /* Turn toward target; if blocked by a mountain, climb over it instead of diving into rock */
-    float weave = 0.14f * f_sin(t * 1.15f);
-    out->turn = f_clamp(best_ang * 2.2f + weave * 0.5f, -1.0f, 1.0f);
+    /* Smooth proportional steering (zero twitchy weave!) */
+    out->turn = f_clamp(best_ang * 1.65f, -0.85f, 0.85f);
     if (!best_los) {
-        out->climb = 0.7f;
+        out->climb = 0.85f;
         out->pitch = 0.15f;
         out->throttle = 0.95f;
         return;
+    }
+
+    /* Dynamic elevation: swoop low on ground targets, match altitude on choppers */
+    if (tgt->type == ENEMY_CHOPPER) {
+        out->climb = f_clamp((tgt->z - gs->cam_h) * 0.04f, -0.5f, 0.7f);
+    } else {
+        out->climb = -0.55f;
     }
 
     float desired_hor = (float)CROSSHAIR_Y - (gs->cam_h - tgt_z) * (PROJ_SCALE / best_dist);
@@ -340,6 +363,8 @@ static void damage_enemy(GameState *gs, int idx, int dmg, float hx, float hy, fl
     e->hit_flash = 5;
     if (e->hp <= 0) {
         e->alive = 0;
+        gs->hit_marker_frames = 14;
+        gs->hit_kill = 1;
         if (gs->locked_idx == idx) { gs->locked_idx = -1; gs->lock_valid = 0; }
         if (gs->enemies_alive > 0) gs->enemies_alive--;
         gs->kills++;
@@ -352,6 +377,8 @@ static void damage_enemy(GameState *gs, int idx, int dmg, float hx, float hy, fl
             gs->score += 1000U;
         }
     } else {
+        gs->hit_marker_frames = 7;
+        gs->hit_kill = 0;
         spawn_particle(gs, hx, hy, hz, 2.0f, 6, 6, PART_SPARK);
     }
 }
@@ -362,6 +389,7 @@ void game_update(GameState *gs, const uint8_t *hmap, const ControlInput *in, flo
     if (gs->gun_muzzle_frames > 0) gs->gun_muzzle_frames--;
     if (gs->shake_frames > 0)      gs->shake_frames--;
     if (gs->warn_frames > 0)       gs->warn_frames--;
+    if (gs->hit_marker_frames > 0) gs->hit_marker_frames--;
     if (gs->gun_cd > 0.0f)         gs->gun_cd -= dt;
     if (gs->rocket_cd > 0.0f)      gs->rocket_cd -= dt;
 
@@ -370,8 +398,9 @@ void game_update(GameState *gs, const uint8_t *hmap, const ControlInput *in, flo
         if (gs->sector_clear_timer == 0) gs->sector_advance = 1;
     }
 
-    /* Update helicopter flight */
-    gs->turn_rate = in->turn * 1.15f;
+    /* Smooth helicopter angular inertia (prevents abrupt right-then-left snaps) */
+    float target_turn = in->turn * 1.05f;
+    gs->turn_rate += (target_turn - gs->turn_rate) * f_clamp(dt * 3.5f, 0.0f, 1.0f);
     gs->yaw += gs->turn_rate * dt;
     if (gs->yaw >= TWO_PI_F) gs->yaw -= TWO_PI_F;
     if (gs->yaw < 0.0f)      gs->yaw += TWO_PI_F;
@@ -386,31 +415,43 @@ void game_update(GameState *gs, const uint8_t *hmap, const ControlInput *in, flo
     gs->cam_x = torus_wrap(gs->cam_x + fwd_x * gs->speed * dt);
     gs->cam_y = torus_wrap(gs->cam_y + fwd_y * gs->speed * dt);
 
-    /* Forward terrain clearance fan (finer steps catch sharp ridges early) */
-    uint8_t ahead_max = 0;
-    for (int s = 0; s <= 64; s += 4) {
+    /* Split valley-following clearance scan: swoops low into valleys, climbs ahead of peaks */
+    uint8_t near_max = 0;
+    for (int s = 0; s <= 24; s += 4) {
         float d = (float)s;
         for (int lane = -1; lane <= 1; lane++) {
-            float lat = (float)lane * d * 0.36f;
+            float lat = (float)lane * d * 0.20f;
             uint8_t h = sample_h(hmap, gs->cam_x + fwd_x * d + right_x * lat,
                                        gs->cam_y + fwd_y * d + right_y * lat);
-            if (h > ahead_max) ahead_max = h;
+            if (h > near_max) near_max = h;
         }
     }
-    float target_h = (float)ahead_max + 28.0f + in->climb * 18.0f;
-    target_h = f_clamp(target_h, 74.0f, 272.0f);
+    uint8_t far_max = 0;
+    for (int s = 28; s <= 52; s += 6) {
+        float d = (float)s;
+        for (int lane = -1; lane <= 1; lane++) {
+            float lat = (float)lane * d * 0.24f;
+            uint8_t h = sample_h(hmap, gs->cam_x + fwd_x * d + right_x * lat,
+                                       gs->cam_y + fwd_y * d + right_y * lat);
+            if (h > far_max) far_max = h;
+        }
+    }
+    float ref_h = (far_max > near_max + 18U)
+        ? ((float)near_max * 0.55f + (float)far_max * 0.45f)
+        : (float)near_max;
+    float target_h = f_clamp(ref_h + 24.0f + in->climb * 24.0f, 52.0f, 272.0f);
     float prev_h = gs->cam_h;
-    float alt_rate = (target_h > gs->cam_h) ? 4.5f : 2.0f;
+    float alt_rate = (target_h > gs->cam_h) ? 4.2f : 2.2f;
     gs->cam_h += (target_h - gs->cam_h) * f_clamp(dt * alt_rate, 0.0f, 1.0f);
 
     /* Hard local collision floor: NEVER fly through mountains! */
     uint8_t local_max = sample_h(hmap, gs->cam_x, gs->cam_y);
-    const float probes[6][2] = {
+    const float probes[7][2] = {
         {  3.0f,  0.0f }, { -3.0f,  0.0f },
         {  0.0f,  3.0f }, {  0.0f, -3.0f },
-        {  6.0f,  0.0f }, { 11.0f,  0.0f }
+        {  6.0f,  0.0f }, { 11.0f,  0.0f }, { 16.0f, 0.0f }
     };
-    for (int k = 0; k < 6; k++) {
+    for (int k = 0; k < 7; k++) {
         uint8_t h = sample_h(hmap,
                              gs->cam_x + fwd_x * probes[k][0] + right_x * probes[k][1],
                              gs->cam_y + fwd_y * probes[k][0] + right_y * probes[k][1]);
@@ -961,6 +1002,31 @@ void game_draw_canopy_col(const GameState *gs, int x_screen, uint16_t *col_buf) 
     /* Sleek 2-px glare-shield lip right above cockpit dashboard */
     col_buf[VIEW_H - 2] = 0x39E7;
     col_buf[VIEW_H - 1] = 0x10A2;
+
+    /* Player flak-hit red edge flash */
+    if (gs->shake_frames > 2) {
+        if (x_screen < 2 || x_screen >= LCD_W - 2) {
+            for (int y = 0; y < VIEW_H - 2; y++) col_buf[y] = 0xF800;
+        } else {
+            col_buf[0] = 0xF800;
+            col_buf[1] = 0xF800;
+        }
+    }
+
+    /* Crisp diagonal X hitmarker around center crosshair (white = hit, red = kill) */
+    if (gs->hit_marker_frames > 0) {
+        int dx = x_screen - 160;
+        int adx = dx < 0 ? -dx : dx;
+        if (adx >= 4 && adx <= 9) {
+            uint16_t hc = gs->hit_kill ? 0xF800 : 0xFFFF;
+            int y0 = CROSSHAIR_Y - adx;
+            int y1 = CROSSHAIR_Y + adx;
+            col_buf[y0 + 1] = 0x1082;
+            col_buf[y0]     = hc;
+            col_buf[y1 + 1] = 0x1082;
+            col_buf[y1]     = hc;
+        }
+    }
 
     /* Bright chin 20mm Gatling muzzle flash lighting up lower canopy edge */
     if (gs->gun_muzzle_frames > 0) {

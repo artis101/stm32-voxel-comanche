@@ -410,6 +410,7 @@ int main(void) {
             int need_split = (g_game.col_mask[col_idx] != 0ULL) ||
                              g_hud_col_dirty[x] || g_hud_col_dirty[x + 1U] ||
                              (x < 16U || x >= LCD_W - 16U) ||
+                             (g_game.hit_marker_frames > 0 && x >= 150U && x <= 172U) ||
                              (g_game.gun_muzzle_frames > 0 && x >= 118U && x <= 204U);
 
             if (need_split) {
