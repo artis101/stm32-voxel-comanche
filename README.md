@@ -21,6 +21,16 @@ No HAL. No CMSIS. No libc. No external assets. Just C, raw ARM Thumb-2 assembly,
 | Frame Rate | **30–32 FPS** (engine benchmark on STM32F411CE @ 100 MHz) |
 | Occlusion | Exact 192-byte per-column Z-buffer in Thumb-2 assembly |
 
+## Hardware Era
+
+> **1994–1995 PC CPU horsepower stuffed inside a late-80s memory envelope.**
+
+| Spec | Comanche F411 | Historical Equivalent |
+| --- | --- | --- |
+| **ROM (`31 KB`)** | Entire engine + procedural world + sprites + cockpit | **1985–1990 cartridge** (smaller than *Super Mario Bros.* at 40 KB; ~150× smaller than 1992 *Comanche*) |
+| **RAM (`119 / 128 KB`)** | Heightmap + shademap + HUD + game + MFD scratch | **1984–1990** (less than an Amiga 500's 512 KB, ~3× less than a 2001 GBA, 32× less than 1992 *Comanche*'s 4 MB) |
+| **CPU (`100 MHz` M4F)** | Single-core FPU + Thumb-2 asm, **no GPU / no framebuffer** | **~1994–1995 DOS PC** (486DX4-100 / Pentium 90 class) — except ~45% of CPU time goes to bit-banging GPIO |
+
 ## What's Inside
 
 - **Zero S-Bus contention:** Hot voxel & parallel-bus loops live in Flash (`.text.voxel_asm`) to run off the dedicated **I-Code bus + ART I-Cache** in parallel with SRAM data reads and GPIO writes — doubling throughput over `.ramfunc`.
