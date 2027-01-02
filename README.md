@@ -1,6 +1,6 @@
 # Comanche F411
 
-A **31 KB bare-metal** Comanche-style voxel terrain combat engine running at **~30+ FPS** on a $3 STM32F411CE Black Pill and a salvaged Anet A4 3D-printer TFT.
+A **31 KB bare-metal** Comanche-style voxel terrain combat engine running at **~30+ FPS** on a $3 STM32F411CE Black Pill and a salvaged Anet ET4 3D-printer TFT.
 
 No HAL. No CMSIS. No libc. No external assets. Just C, raw ARM Thumb-2 assembly, and a 100 MHz Cortex-M4 pretending to be a 1992 PC.
 
@@ -40,7 +40,7 @@ No HAL. No CMSIS. No libc. No external assets. Just C, raw ARM Thumb-2 assembly,
 - **Autonomous ace AI:** Clean `ControlInput` struct (`src/game.h`) ready to swap in USB-C or physical GPIO controls.
 - **Self-healing display bus:** Zero-stall register reassert every 64 frames and rapid ~10 Hz `PC13` fault LED blink in `Default_Handler`.
 
-## Wiring (STM32F411CE ↔ Anet A4 TFT)
+## Wiring (STM32F411CE ↔ Anet ET4 TFT)
 
 | STM32 Pin | LCD Signal | Notes |
 | --- | --- | --- |

@@ -3,7 +3,7 @@
 #include "system.h"
 
 /*
- * Verified STM32F411CE <-> Anet A4 320x240 8-bit 8080 Parallel LCD Pinout:
+ * Verified STM32F411CE <-> Anet ET4 320x240 8-bit 8080 Parallel LCD Pinout:
  *   PA0..PA7 : DB0..DB7 (data bus)
  *   PB0      : CS  (active LOW)
  *   PB1      : DC/RS (0 = command, 1 = data)
